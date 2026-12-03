@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
+import database
 from graph import graph
 from schemas.candidate_profile import CandidateProfile
 
@@ -37,6 +38,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 PROFILE_PATH=PROJECT_ROOT/"master_profile.json"
 OUTPUT_DIR=PROJECT_ROOT/"output"
 OUTPUT_DIR.mkdir(exist_ok=True)
+
+# Create the SQLite database and jobs table on startup.
+database.init_db()
 
 # IN-memory dictionary tracking running jobs
 # Structure: { job_id: { "status": "running", "events": asyncio.Queue, "pdf_path": str } }
@@ -114,18 +118,29 @@ async def run_pipline_worker(job_id : str, jd_text: str):
 
                 if node_name == "read_jd" and "jd_requirements" in node_output:
                     reqs = node_output["jd_requirements"]
+                    database.update_job(job_id, jd_requirements=reqs)
                     summary_data["details"] = {
                         "job_title": getattr(reqs, "job_title", "Unknown"),
-                        "required_skills_count": len(getattr(reqs, "required_skills", [])),
+                        "required_skills_count": len(getattr(reqs, "must_have_skills", [])),
                     }
                 elif node_name == "match" and "matched_items" in node_output:
                     matched = node_output["matched_items"]
+                    database.update_job(job_id, matched_items=matched)
                     summary_data["details"] = {
                         "matched_skills": len(getattr(matched, "matched_skills", [])),
-                        "missing_skills": len(getattr(matched, "missing_skills", [])),
+                        "missing_skills": len(getattr(matched, "gap_areas", [])),
                     }
+                elif node_name == "generate_content" and "resume_content" in node_output:
+                    database.update_job(
+                        job_id,
+                        resume_content=node_output["resume_content"],
+                    )
                 elif node_name == "compile" and "output_pdf_path" in node_output:
                     job["pdf_path"] = node_output["output_pdf_path"]
+                    database.update_job(
+                        job_id,
+                        pdf_path=node_output["output_pdf_path"],
+                    )
                     summary_data["pdf_url"] = f"/api/tailor/{job_id}/pdf"
 
                 # send event to the frontend
@@ -136,6 +151,7 @@ async def run_pipline_worker(job_id : str, jd_text: str):
     
 
         job["status"] = "completed"
+        database.update_job(job_id, status="completed")
         await event_queue.put({
             "event":"completed",
             "data":json.dumps({
@@ -148,6 +164,7 @@ async def run_pipline_worker(job_id : str, jd_text: str):
     except Exception as e:
         logger.exception(f"[{job_id} pipline error : {e}]")
         job["status"]="failed"
+        database.update_job(job_id, status="failed", error=str(e))
         await event_queue.put({
             "event":"error",
             "data":json.dumps({"job_id":job_id,"error":str(e)})
@@ -163,6 +180,12 @@ async def start_tailor_job(req:TailorRequest,background_tasks:BackgroundTasks):
         raise HTTPException(status_code=400,detail="JD text cannot be empty")
 
     job_id=str(uuid.uuid4())[:8]
+    try:
+        database.create_job(job_id, req.jd_text)
+    except Exception as e:
+        logger.exception(f"Failed to create job {job_id}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to create job")
+
     jobs[job_id]={
         "status":"running",
         "events":asyncio.Queue(),
@@ -176,6 +199,26 @@ async def start_tailor_job(req:TailorRequest,background_tasks:BackgroundTasks):
         status="running",
         message="Tailoring pipline "
     )
+
+@app.get("/api/tailor/{job_id}/result", tags=["Tailor"])
+async def get_tailor_result(job_id: str):
+    """Return the persisted JD, match, and resume content for a job."""
+    job = database.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    return {
+        "job_id": job["id"],
+        "status": job["status"],
+        "jd_text": job["jd_text"],
+        "jd_requirements": job.get("jd_requirements"),
+        "matched_items": job.get("matched_items"),
+        "resume_content": job.get("resume_content"),
+        "pdf_url": f"/api/tailor/{job_id}/pdf" if job.get("pdf_path") else None,
+        "error": job.get("error"),
+        "created_at": job["created_at"],
+        "updated_at": job["updated_at"],
+    }
 
 @app.get("/api/tailor/{job_id}/stream",tags=["Tailor"])
 async def stream_job_progress(job_id:str):
@@ -204,10 +247,11 @@ async def get_compiled_pdf(job_id: str):
     if job and job.get("pdf_path"):
         pdf_path = Path(job["pdf_path"])
     else:
-        # Fallback to output/resume.pdf
-        default_pdf = OUTPUT_DIR / "resume.pdf"
-        if default_pdf.exists():
-            pdf_path = default_pdf
+        # After a server restart the in-memory job is gone, so use the
+        # persisted record instead of returning another job's PDF.
+        stored_job = database.get_job(job_id)
+        if stored_job and stored_job.get("pdf_path"):
+            pdf_path = Path(stored_job["pdf_path"])
 
     if not pdf_path or not pdf_path.exists():
         raise HTTPException(status_code=404, detail="Compiled PDF not found.")
