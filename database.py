@@ -179,3 +179,61 @@ def init_db()-> None:
         )
         
     
+def create_job(job_id:str ,jd_text:str)-> None:
+    now=utc_now()
+    with get_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO jobs (id,jd_text,status,created_at,updated_at)
+            VALUES (?,?,?,?,?)
+            """
+            ,(job_id,jd_text,"running",now,now),
+            )
+
+
+def update_job(job_id: str, **fields: Any) -> None:
+    unknown = set(fields) - UPDATABLE_FIELDS
+    if unknown:
+        raise ValueError(f"Unknown job fields: {', '.join(sorted(unknown))}")
+
+    if not fields:
+        return
+
+    assignments = []
+    values = []
+
+    for field, value in fields.items():
+        if hasattr(value, "model_dump"):
+            value = value.model_dump()
+        if field in JSON_FIELDS and value is not None:
+            value = json.dumps(value)
+
+        assignments.append(f"{field} = ?")
+        values.append(value)
+
+    assignments.append("updated_at = ?")
+    values.append(utc_now())
+    values.append(job_id)
+
+    with get_connection() as connection:
+        connection.execute(
+            f"UPDATE jobs SET {', '.join(assignments)} WHERE id = ?",
+            values,
+        )
+            
+
+def get_job(job_id:str) -> Optional[Dict[str,Any]]:
+    with get_connection() as connection:
+        row=connection.execute(
+            "SELECT * FROM jobs WHERE id=?",
+            (job_id,),
+        ).fetchone()
+
+        if row is None:
+            return None
+        
+        job=dict(row)
+        for field in JSON_FIELDS:
+            if job.get(field):
+                job[field]=json.loads(job[field])
+        return job
