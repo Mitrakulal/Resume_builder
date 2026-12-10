@@ -11,7 +11,8 @@ from schemas.resume_content import ResumeContent
 
 class ResumeAgentState(TypedDict, total=False):
     """State structure for the resume agent workflow."""
-    
+
+    job_id: str
     jd_raw_text:str
     profile_path:str
     

@@ -3,6 +3,7 @@
 __pycache__/
 *.pyc
 output/
+my_resume/
 resume_agent.db
 node_modules/
 frontend/node_modules/

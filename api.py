@@ -100,6 +100,7 @@ async def run_pipline_worker(job_id : str, jd_text: str):
     event_queue: asyncio.Queue = job["events"]
 
     initial_state={
+        "job_id":job_id,
         "jd_raw_text":jd_text,
         "profile_path":str(PROFILE_PATH),
     }

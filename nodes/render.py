@@ -70,10 +70,14 @@ def _escape_latex_recursive(data):
 
 
 async def render(state):
-    """Render resume using Jinja2 template."""
+    """Render this job's resume into output/resume_<job_id>.tex."""
+    job_id = str(state.get("job_id", "")).strip()
+    if not job_id or not job_id.isalnum():
+        raise ValueError("render requires a non-empty alphanumeric job_id")
+
     project_root = Path(__file__).resolve().parent.parent
     output_dir = project_root / "output"
-    output_dir.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     environment = Environment(loader=FileSystemLoader(project_root / "templates"))
     template = environment.get_template("resume_template.tex.jinja")
@@ -92,7 +96,7 @@ async def render(state):
 
     rendered_tex = template.render(personal_info=personal_info, content=content)
 
-    output_path = output_dir / "resume.tex"
+    output_path = output_dir / f"resume_{job_id}.tex"
     output_path.write_text(rendered_tex, encoding="utf-8")
 
     return {"rendered_tex_path": str(output_path)}
